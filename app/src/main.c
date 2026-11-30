@@ -5,10 +5,11 @@
 LOG_MODULE_REGISTER(homework, LOG_LEVEL_INF);
 
 #define STACK_SIZE            2048
-#define CONTROL_PRIORITY         7
-#define MAINTENANCE_PRIORITY     4
+#define CONTROL_PRIORITY         4
+#define MAINTENANCE_PRIORITY     7
 #define EVENT_PERIOD_MS        250
 #define MAINTENANCE_LOAD_US  45000
+#define RESPONSE_TIME_GUARANTEE_MS 10 
 
 struct control_event {
     uint32_t seq;
@@ -42,7 +43,7 @@ static void event_timer_expiry(struct k_timer *timer)
     /* Both threads become ready when the timer interrupt returns. */
     k_sem_give(&maintenance_start);
 
-    /* TODO: Add an application trace event for this sequence. */
+    sys_trace_named_event("event_ready", event.seq, event.ready_ms);
 }
 
 K_TIMER_DEFINE(event_timer, event_timer_expiry, NULL);
@@ -55,6 +56,7 @@ static void control_fn(void *p1, void *p2, void *p3)
 {
     ARG_UNUSED(p1); ARG_UNUSED(p2); ARG_UNUSED(p3);
 
+    uint32_t deadline_misses = 0;
     while (true) {
         struct control_event event;
         int ret = k_msgq_get(&control_queue, &event, K_FOREVER);
@@ -63,13 +65,16 @@ static void control_fn(void *p1, void *p2, void *p3)
             LOG_ERR("[CONTROL] receive failed: %d", ret);
             continue;
         }
+        uint32_t latency_ms = k_uptime_get_32() - event.ready_ms;
+        if (latency_ms > RESPONSE_TIME_GUARANTEE_MS) {
+            deadline_misses++;
+            LOG_ERR_RATELIMIT("[CONTROL] deadline miss processed misses=%u, seq=%u, latency=%u",
+                              deadline_misses, event.seq, latency_ms);
+        } else {
+            LOG_INF("[CONTROL] processed seq=%u, latency=%u", event.seq, latency_ms);
+        }
 
-        LOG_INF("[CONTROL] processed seq=%u", event.seq);
-
-        /* TODO: Define a response-time guarantee. */
-        /* TODO: Measure latency and count every deadline miss. */
-        /* TODO: Rate-limit repeated warning messages. */
-        /* TODO: Add an application trace event for completion. */
+        sys_trace_named_event("event_done", event.seq, latency_ms);
     }
 }
 
